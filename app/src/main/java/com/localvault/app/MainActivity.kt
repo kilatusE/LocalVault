@@ -69,7 +69,7 @@ private enum class MainTab(val label: String, val icon: ImageVector) {
 
 private sealed interface SubScreen {
     data object None : SubScreen
-    data class Detail(val credentialId: Long) : SubScreen
+    data class Detail(val credentialId: Long, val fallbackCredential: Credential? = null) : SubScreen
     data class Edit(val credential: Credential?, val autoGenerate: Boolean = false) : SubScreen
 }
 
@@ -389,8 +389,11 @@ private fun UnlockedMainContent(
     when (val screen = subScreen) {
         is SubScreen.Detail -> {
             val target = credentials.firstOrNull { it.id == screen.credentialId }
+                ?: screen.fallbackCredential
             if (target == null) {
-                subScreen = SubScreen.None
+                LaunchedEffect(screen.credentialId) {
+                    subScreen = SubScreen.None
+                }
             } else {
                 CredentialDetailScreen(
                     credential = target,
@@ -418,12 +421,12 @@ private fun UnlockedMainContent(
                 allCredentials = credentials,
                 onBack = {
                     val existing = screen.credential
-                    subScreen = if (existing != null) SubScreen.Detail(existing.id) else SubScreen.None
+                    subScreen = if (existing != null) SubScreen.Detail(existing.id, existing) else SubScreen.None
                 },
                 onSave = { updated ->
                     scope.launch {
                         val savedId = vaultManager.saveCredential(updated)
-                        subScreen = SubScreen.Detail(savedId)
+                        subScreen = SubScreen.Detail(savedId, updated.copy(id = savedId))
                     }
                 }
             )
