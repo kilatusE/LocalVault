@@ -7,8 +7,10 @@ import android.provider.Settings
 import android.view.WindowManager
 import android.view.autofill.AutofillManager
 import android.widget.Toast
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.layout.Box
@@ -25,7 +27,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,7 +38,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.core.content.ContextCompat
-import androidx.core.view.WindowCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import com.localvault.app.data.Credential
@@ -102,10 +103,10 @@ class MainActivity : FragmentActivity() {
                     "${all.size}件のバックアップを保存しました",
                     Toast.LENGTH_LONG
                 ).show()
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 Toast.makeText(
                     this@MainActivity,
-                    "バックアップの保存に失敗しました: ${e.message}",
+                    "バックアップの保存に失敗しました",
                     Toast.LENGTH_LONG
                 ).show()
             } finally {
@@ -159,6 +160,7 @@ class MainActivity : FragmentActivity() {
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE
         )
+        enableEdgeToEdge()
 
         val app = application as LocalVaultApplication
         val vaultManager = app.vaultManager
@@ -168,14 +170,21 @@ class MainActivity : FragmentActivity() {
 
             LocalVaultTheme(darkTheme = isDarkTheme) {
                 val palette = VaultTheme.colors
-                SideEffect {
-                    @Suppress("DEPRECATION")
-                    window.statusBarColor = palette.bg.toArgb()
-                    @Suppress("DEPRECATION")
-                    window.navigationBarColor = palette.card.toArgb()
-                    val controller = WindowCompat.getInsetsController(window, window.decorView)
-                    controller.isAppearanceLightStatusBars = !isDarkTheme
-                    controller.isAppearanceLightNavigationBars = !isDarkTheme
+                LaunchedEffect(isDarkTheme, palette.bg, palette.card) {
+                    val statusBarStyle = if (isDarkTheme) {
+                        SystemBarStyle.dark(palette.bg.toArgb())
+                    } else {
+                        SystemBarStyle.light(palette.bg.toArgb(), palette.bg.toArgb())
+                    }
+                    val navBarStyle = if (isDarkTheme) {
+                        SystemBarStyle.dark(palette.card.toArgb())
+                    } else {
+                        SystemBarStyle.light(palette.card.toArgb(), palette.card.toArgb())
+                    }
+                    enableEdgeToEdge(
+                        statusBarStyle = statusBarStyle,
+                        navigationBarStyle = navBarStyle
+                    )
                 }
 
                 var isInitialized by remember { mutableStateOf(vaultManager.isInitialized()) }
@@ -303,8 +312,12 @@ class MainActivity : FragmentActivity() {
     private fun launchBiometricEnrollment(vaultManager: com.localvault.app.data.VaultManager) {
         val cipher = try {
             BiometricCryptoManager.createEncryptCipher()
-        } catch (e: Exception) {
-            Toast.makeText(this, "生体認証の設定に失敗しました: ${e.message}", Toast.LENGTH_LONG).show()
+        } catch (_: Exception) {
+            Toast.makeText(
+                this,
+                "生体認証の設定に失敗しました（端末の画面ロック・生体認証設定をご確認ください）",
+                Toast.LENGTH_LONG
+            ).show()
             return
         }
         val executor = ContextCompat.getMainExecutor(this)

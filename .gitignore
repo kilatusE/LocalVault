@@ -27,6 +27,7 @@ app/src/androidTest/
 
 # Internal AI rules & security audit logs (local only)
 AGENTS.md
+GEMINI.md
 SECURITY_AUDIT_REPORT.md
 
 # OS files

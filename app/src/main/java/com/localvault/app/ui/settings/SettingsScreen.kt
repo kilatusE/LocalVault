@@ -22,8 +22,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LockClock
 import androidx.compose.material.icons.rounded.Palette
@@ -58,6 +60,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.localvault.app.BuildConfig
 import com.localvault.app.ui.components.SiteAvatar
 import com.localvault.app.ui.theme.VaultTheme
 import kotlinx.coroutines.launch
@@ -86,6 +89,11 @@ fun SettingsScreen(
     var showExportDialog by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
     var showChangePwDialog by remember { mutableStateOf(false) }
+    var showLicensesDialog by remember { mutableStateOf(false) }
+
+    if (showLicensesDialog) {
+        OpenSourceLicensesDialog(onDismiss = { showLicensesDialog = false })
+    }
 
     if (showExportDialog) {
         PassphraseDialog(
@@ -227,10 +235,10 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("プレビュー:", color = colors.textSecondary, fontSize = 12.sp)
-                SiteAvatar("Amazon", "amazon.co.jp", isIconMonochrome, size = 32.dp)
-                SiteAvatar("Rakuten", "rakuten.co.jp", isIconMonochrome, size = 32.dp)
-                SiteAvatar("Google", "google.com", isIconMonochrome, size = 32.dp)
-                SiteAvatar("GitHub", "github.com", isIconMonochrome, size = 32.dp)
+                SiteAvatar("Mail", "mail.example.com", isIconMonochrome, size = 32.dp)
+                SiteAvatar("Shop", "shop.example.com", isIconMonochrome, size = 32.dp)
+                SiteAvatar("Cloud", "cloud.example.com", isIconMonochrome, size = 32.dp)
+                SiteAvatar("Code", "code.example.com", isIconMonochrome, size = 32.dp)
             }
         }
 
@@ -378,6 +386,36 @@ fun SettingsScreen(
                     )
                 }
             }
+        }
+
+        // 6. アプリ情報
+        SectionCard(title = "アプリ情報") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Rounded.Info, contentDescription = null, tint = colors.accent)
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("バージョン", color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "v${BuildConfig.VERSION_NAME}",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp
+                    )
+                }
+            }
+            HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 12.dp))
+            SettingsActionRow(
+                icon = Icons.Rounded.Description,
+                title = "オープンソースライセンス",
+                subtitle = "使用しているライブラリのライセンス情報を表示します",
+                onClick = { showLicensesDialog = true }
+            )
         }
 
         Spacer(Modifier.height(28.dp))

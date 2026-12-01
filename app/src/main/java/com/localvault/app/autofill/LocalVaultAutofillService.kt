@@ -3,15 +3,18 @@ package com.localvault.app.autofill
 import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.IntentSender
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.CancellationSignal
 import android.service.autofill.AutofillService
 import android.service.autofill.Dataset
+import android.service.autofill.Field
 import android.service.autofill.FillCallback
 import android.service.autofill.FillRequest
 import android.service.autofill.FillResponse
 import android.service.autofill.InlinePresentation
+import android.service.autofill.Presentations
 import android.service.autofill.SaveCallback
 import android.service.autofill.SaveInfo
 import android.service.autofill.SaveRequest
@@ -116,27 +119,18 @@ class LocalVaultAutofillService : AutofillService() {
                     null
                 }
 
-                val datasetBuilder = Dataset.Builder()
-                parsed.usernameId?.let { id ->
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && inlinePresentation != null) {
-                        @Suppress("DEPRECATION")
-                        datasetBuilder.setValue(id, null, presentation, inlinePresentation)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        datasetBuilder.setValue(id, null, presentation)
-                    }
+                val authFields = buildList {
+                    parsed.usernameId?.let { add(it to null) }
+                    parsed.passwordId?.let { add(it to null) }
                 }
-                parsed.passwordId?.let { id ->
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && inlinePresentation != null) {
-                        @Suppress("DEPRECATION")
-                        datasetBuilder.setValue(id, null, presentation, inlinePresentation)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        datasetBuilder.setValue(id, null, presentation)
-                    }
-                }
-                datasetBuilder.setAuthentication(pendingIntent.intentSender)
-                responseBuilder.addDataset(datasetBuilder.build())
+                responseBuilder.addDataset(
+                    buildDataset(
+                        presentation = presentation,
+                        inlinePresentation = inlinePresentation,
+                        fields = authFields,
+                        authentication = pendingIntent.intentSender
+                    )
+                )
 
                 // ロック中でも未登録サイトでの保存プロンプトを有効化
                 buildSaveInfo(parsed)?.let { responseBuilder.setSaveInfo(it) }
@@ -247,8 +241,8 @@ class LocalVaultAutofillService : AutofillService() {
                 }
                 Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
                 callback.onSuccess()
-            } catch (e: Exception) {
-                callback.onFailure("保存に失敗しました: ${e.message}")
+            } catch (_: Exception) {
+                callback.onFailure("保存に失敗しました")
             }
         }
     }
@@ -289,28 +283,66 @@ class LocalVaultAutofillService : AutofillService() {
             title = credential.title,
             subtitle = credential.username.ifBlank { credential.domain }
         )
-        val builder = Dataset.Builder()
-        usernameId?.let { id ->
-            val value = AutofillValue.forText(credential.username)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && inlinePresentation != null) {
-                @Suppress("DEPRECATION")
-                builder.setValue(id, value, presentation, inlinePresentation)
-            } else {
-                @Suppress("DEPRECATION")
-                builder.setValue(id, value, presentation)
+        val fields = buildList {
+            usernameId?.let { add(it to AutofillValue.forText(credential.username)) }
+            passwordId?.let { add(it to AutofillValue.forText(credential.password)) }
+        }
+        return buildDataset(
+            presentation = presentation,
+            inlinePresentation = inlinePresentation,
+            fields = fields
+        )
+    }
+
+    private fun buildDataset(
+        presentation: RemoteViews,
+        inlinePresentation: InlinePresentation?,
+        fields: List<Pair<AutofillId, AutofillValue?>>,
+        authentication: IntentSender? = null
+    ): Dataset {
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val presentations = Presentations.Builder()
+                .setMenuPresentation(presentation)
+                .apply {
+                    if (inlinePresentation != null) {
+                        setInlinePresentation(inlinePresentation)
+                    }
+                }
+                .build()
+            Dataset.Builder(presentations).apply {
+                for ((id, value) in fields) {
+                    val field = Field.Builder().apply {
+                        if (value != null) setValue(value)
+                    }.build()
+                    setField(id, field)
+                }
+            }
+        } else {
+            Dataset.Builder().apply {
+                for ((id, value) in fields) {
+                    setLegacyDatasetValue(this, id, value, presentation, inlinePresentation)
+                }
             }
         }
-        passwordId?.let { id ->
-            val value = AutofillValue.forText(credential.password)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && inlinePresentation != null) {
-                @Suppress("DEPRECATION")
-                builder.setValue(id, value, presentation, inlinePresentation)
-            } else {
-                @Suppress("DEPRECATION")
-                builder.setValue(id, value, presentation)
-            }
+        if (authentication != null) {
+            builder.setAuthentication(authentication)
         }
         return builder.build()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun setLegacyDatasetValue(
+        builder: Dataset.Builder,
+        id: AutofillId,
+        value: AutofillValue?,
+        presentation: RemoteViews,
+        inlinePresentation: InlinePresentation?
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && inlinePresentation != null) {
+            builder.setValue(id, value, presentation, inlinePresentation)
+        } else {
+            builder.setValue(id, value, presentation)
+        }
     }
 
     private fun createDropdownPresentation(title: String, subtitle: String): RemoteViews {
@@ -320,6 +352,7 @@ class LocalVaultAutofillService : AutofillService() {
         }
     }
 
+    // androidx.autofill:1.3.0 の SlicedContent.getSlice に @RestrictTo(LIBRARY) が付与されているため抑制
     @SuppressLint("RestrictedApi")
     @RequiresApi(Build.VERSION_CODES.R)
     private fun createInlinePresentation(

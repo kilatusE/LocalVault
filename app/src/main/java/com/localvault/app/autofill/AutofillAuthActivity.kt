@@ -6,7 +6,9 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.service.autofill.Dataset
+import android.service.autofill.Field
 import android.service.autofill.FillResponse
+import android.service.autofill.Presentations
 import android.view.WindowManager
 import android.view.autofill.AutofillId
 import android.view.autofill.AutofillManager
@@ -424,14 +426,25 @@ class AutofillAuthActivity : FragmentActivity() {
             setTextViewText(R.id.autofill_title, credential.title)
             setTextViewText(R.id.autofill_subtitle, credential.username)
         }
-        val builder = Dataset.Builder()
-        usernameId?.let { id ->
-            @Suppress("DEPRECATION")
-            builder.setValue(id, AutofillValue.forText(credential.username), presentation)
+        val fields = buildList {
+            usernameId?.let { add(it to AutofillValue.forText(credential.username)) }
+            passwordId?.let { add(it to AutofillValue.forText(credential.password)) }
         }
-        passwordId?.let { id ->
-            @Suppress("DEPRECATION")
-            builder.setValue(id, AutofillValue.forText(credential.password), presentation)
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val presentations = Presentations.Builder()
+                .setMenuPresentation(presentation)
+                .build()
+            Dataset.Builder(presentations).apply {
+                for ((id, value) in fields) {
+                    setField(id, Field.Builder().setValue(value).build())
+                }
+            }
+        } else {
+            Dataset.Builder().apply {
+                for ((id, value) in fields) {
+                    setLegacyDatasetValue(this, id, value, presentation)
+                }
+            }
         }
         val response = FillResponse.Builder()
             .addDataset(builder.build())
@@ -442,6 +455,16 @@ class AutofillAuthActivity : FragmentActivity() {
         }
         setResult(Activity.RESULT_OK, reply)
         finish()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun setLegacyDatasetValue(
+        builder: Dataset.Builder,
+        id: AutofillId,
+        value: AutofillValue,
+        presentation: RemoteViews
+    ) {
+        builder.setValue(id, value, presentation)
     }
 
     @Suppress("DEPRECATION")

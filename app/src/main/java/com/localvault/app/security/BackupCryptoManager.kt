@@ -1,8 +1,10 @@
 package com.localvault.app.security
 
 import com.localvault.app.data.Credential
-import org.json.JSONArray
-import org.json.JSONObject
+import com.localvault.app.security.BackupJsonCodec.optInt
+import com.localvault.app.security.BackupJsonCodec.optLong
+import com.localvault.app.security.BackupJsonCodec.optString
+import com.localvault.app.security.BackupJsonCodec.requireObjectList
 import java.nio.charset.StandardCharsets
 
 /**
@@ -21,27 +23,28 @@ object BackupCryptoManager {
         passphrase: CharArray,
         iterations: Int = CryptoManager.DEFAULT_PBKDF2_ITERATIONS
     ): String {
-        val itemsArray = JSONArray()
-        for (cred in credentials) {
-            val obj = JSONObject().apply {
-                put("title", cred.title)
-                put("url", cred.url)
-                put("domain", cred.domain)
-                put("packageName", cred.packageName)
-                put("username", cred.username)
-                put("password", cred.password)
-                put("notes", cred.notes)
-                put("createdAt", cred.createdAt)
-                put("updatedAt", cred.updatedAt)
-            }
-            itemsArray.put(obj)
+        val itemsList = credentials.map { cred ->
+            linkedMapOf<String, Any?>(
+                "title" to cred.title,
+                "url" to cred.url,
+                "domain" to cred.domain,
+                "packageName" to cred.packageName,
+                "username" to cred.username,
+                "password" to cred.password,
+                "notes" to cred.notes,
+                "createdAt" to cred.createdAt,
+                "updatedAt" to cred.updatedAt
+            )
         }
 
-        val innerJson = JSONObject().apply {
-            put("version", FORMAT_VERSION)
-            put("exportedAt", System.currentTimeMillis())
-            put("items", itemsArray)
-        }.toString()
+        val innerJson = BackupJsonCodec.encodeObject(
+            linkedMapOf(
+                "version" to FORMAT_VERSION,
+                "exportedAt" to System.currentTimeMillis(),
+                "items" to itemsList
+            ),
+            indentSpaces = 0
+        )
 
         val salt = CryptoManager.generateSalt()
         val key = CryptoManager.deriveKeyFromPassword(passphrase, salt, iterations)
@@ -53,15 +56,18 @@ object BackupCryptoManager {
                 key = key,
                 aad = aad
             )
-            JSONObject().apply {
-                put("magic", FORMAT_MAGIC)
-                put("version", FORMAT_VERSION)
-                put("kdf", "PBKDF2WithHmacSHA256")
-                put("iterations", iterations)
-                put("salt", CryptoManager.toBase64(salt))
-                put("iv", CryptoManager.toBase64(encrypted.iv))
-                put("ciphertext", CryptoManager.toBase64(encrypted.ciphertext))
-            }.toString(2)
+            BackupJsonCodec.encodeObject(
+                linkedMapOf(
+                    "magic" to FORMAT_MAGIC,
+                    "version" to FORMAT_VERSION,
+                    "kdf" to "PBKDF2WithHmacSHA256",
+                    "iterations" to iterations,
+                    "salt" to CryptoManager.toBase64(salt),
+                    "iv" to CryptoManager.toBase64(encrypted.iv),
+                    "ciphertext" to CryptoManager.toBase64(encrypted.ciphertext)
+                ),
+                indentSpaces = 2
+            )
         } finally {
             CryptoManager.zeroize(plaintextBytes)
             CryptoManager.zeroize(key)
@@ -75,7 +81,7 @@ object BackupCryptoManager {
         require(encryptedJson.length <= MAX_BACKUP_JSON_LENGTH) {
             "バックアップファイルが大きすぎます"
         }
-        val outer = JSONObject(encryptedJson)
+        val outer = BackupJsonCodec.parseObject(encryptedJson)
         require(outer.optString("magic") == FORMAT_MAGIC) {
             "無効なバックアップファイル形式です"
         }
@@ -121,12 +127,11 @@ object BackupCryptoManager {
             CryptoManager.zeroize(plainBytes)
         }
 
-        val inner = JSONObject(innerJson)
-        val items = inner.getJSONArray("items")
-        val result = mutableListOf<Credential>()
-        for (i in 0 until items.length()) {
-            val obj = items.getJSONObject(i)
-            result += Credential(
+        val inner = BackupJsonCodec.parseObject(innerJson)
+        val items = inner.requireObjectList("items")
+        val now = System.currentTimeMillis()
+        return items.map { obj ->
+            Credential(
                 id = 0L,
                 title = obj.optString("title"),
                 url = obj.optString("url"),
@@ -135,10 +140,9 @@ object BackupCryptoManager {
                 username = obj.optString("username"),
                 password = obj.optString("password"),
                 notes = obj.optString("notes"),
-                createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
-                updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
+                createdAt = obj.optLong("createdAt", now),
+                updatedAt = obj.optLong("updatedAt", now)
             )
         }
-        return result
     }
 }
