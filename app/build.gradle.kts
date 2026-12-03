@@ -100,6 +100,7 @@ dependencies {
     implementation(libs.androidx.sqlite.ktx)
 
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.bouncycastle.bcprov)
 
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))

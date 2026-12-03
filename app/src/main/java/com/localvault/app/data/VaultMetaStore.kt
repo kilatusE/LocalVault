@@ -60,11 +60,42 @@ class VaultMetaStore(context: Context) {
 
     fun savePasswordWrappedDek(salt: ByteArray, iterations: Int, wrappedDek: String) {
         prefs.edit()
+            .putString(KEY_KDF_ALGORITHM, CryptoManager.KdfAlgorithm.PBKDF2_HMAC_SHA256.id)
             .putString(KEY_PASSWORD_SALT, CryptoManager.toBase64(salt))
             .putInt(KEY_PASSWORD_ITERATIONS, iterations)
             .putString(KEY_WRAPPED_DEK_PASSWORD, wrappedDek)
+            .remove(KEY_ARGON2_MEMORY_KIB)
+            .remove(KEY_ARGON2_ITERATIONS)
+            .remove(KEY_ARGON2_PARALLELISM)
             .apply()
     }
+
+    fun saveArgon2PasswordWrappedDek(
+        salt: ByteArray,
+        params: CryptoManager.Argon2Params,
+        wrappedDek: String
+    ) {
+        prefs.edit()
+            .putString(KEY_KDF_ALGORITHM, CryptoManager.KdfAlgorithm.ARGON2ID.id)
+            .putString(KEY_PASSWORD_SALT, CryptoManager.toBase64(salt))
+            .putInt(KEY_ARGON2_MEMORY_KIB, params.memoryKiB)
+            .putInt(KEY_ARGON2_ITERATIONS, params.iterations)
+            .putInt(KEY_ARGON2_PARALLELISM, params.parallelism)
+            .putString(KEY_WRAPPED_DEK_PASSWORD, wrappedDek)
+            .remove(KEY_PASSWORD_ITERATIONS)
+            .commit()
+    }
+
+    fun getKdfAlgorithm(): CryptoManager.KdfAlgorithm {
+        val raw = prefs.getString(KEY_KDF_ALGORITHM, null)
+        return CryptoManager.KdfAlgorithm.fromId(raw) ?: CryptoManager.KdfAlgorithm.PBKDF2_HMAC_SHA256
+    }
+
+    fun getArgon2Params(): CryptoManager.Argon2Params = CryptoManager.Argon2Params(
+        memoryKiB = prefs.getInt(KEY_ARGON2_MEMORY_KIB, CryptoManager.DEFAULT_ARGON2_MEMORY_KIB),
+        iterations = prefs.getInt(KEY_ARGON2_ITERATIONS, CryptoManager.DEFAULT_ARGON2_ITERATIONS),
+        parallelism = prefs.getInt(KEY_ARGON2_PARALLELISM, CryptoManager.DEFAULT_ARGON2_PARALLELISM)
+    )
 
     fun getPasswordSalt(): ByteArray? =
         prefs.getString(KEY_PASSWORD_SALT, null)?.let { CryptoManager.fromBase64(it) }
@@ -151,8 +182,12 @@ class VaultMetaStore(context: Context) {
 
     companion object {
         private const val PREFS_NAME = "localvault_meta_v1"
+        private const val KEY_KDF_ALGORITHM = "kdf_algorithm"
         private const val KEY_PASSWORD_SALT = "password_salt"
         private const val KEY_PASSWORD_ITERATIONS = "password_iterations"
+        private const val KEY_ARGON2_MEMORY_KIB = "argon2_memory_kib"
+        private const val KEY_ARGON2_ITERATIONS = "argon2_iterations"
+        private const val KEY_ARGON2_PARALLELISM = "argon2_parallelism"
         private const val KEY_WRAPPED_DEK_PASSWORD = "wrapped_dek_password"
         private const val KEY_BIOMETRIC_ENABLED = "biometric_enabled"
         private const val KEY_BIOMETRIC_IV = "biometric_iv"

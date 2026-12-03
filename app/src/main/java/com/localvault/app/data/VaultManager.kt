@@ -31,17 +31,24 @@ class VaultManager(private val appContext: Context) {
     }
 
     /**
-     * 初回セットアップ: DEKを生成し、マスターパスワードから導出したKEKでラップして保存する。
+     * 初回セットアップ: DEKを生成し、マスターパスワードから導出したKEK(Argon2id)でラップして保存する。
      */
     suspend fun initializeVault(masterPassword: CharArray) = withContext(Dispatchers.Default) {
         val dek = CryptoManager.generateDek()
         val salt = CryptoManager.generateSalt()
-        val kek = CryptoManager.deriveKeyFromPassword(masterPassword, salt)
+        val argon2Params = CryptoManager.Argon2Params()
+        val kek = CryptoManager.deriveKeyWithArgon2id(
+            password = masterPassword,
+            salt = salt,
+            memoryKiB = argon2Params.memoryKiB,
+            iterations = argon2Params.iterations,
+            parallelism = argon2Params.parallelism
+        )
         try {
             val wrappedDek = CryptoManager.encryptAesGcm(dek, kek).encodeToString()
-            metaStore.savePasswordWrappedDek(
+            metaStore.saveArgon2PasswordWrappedDek(
                 salt = salt,
-                iterations = CryptoManager.DEFAULT_PBKDF2_ITERATIONS,
+                params = argon2Params,
                 wrappedDek = wrappedDek
             )
             VaultSessionManager.unlock(dek)
@@ -58,6 +65,7 @@ class VaultManager(private val appContext: Context) {
 
     /**
      * マスターパスワードでロック解除する。成功時は true、誤パスワードまたはロックアウト中は false。
+     * 旧 PBKDF2 形式で保存されていた場合は、解除成功時に同じ DEK を Argon2id でサイレント再ラップする。
      */
     suspend fun unlockWithMasterPassword(masterPassword: CharArray): Boolean =
         withContext(Dispatchers.Default) {
@@ -73,8 +81,8 @@ class VaultManager(private val appContext: Context) {
                 CryptoManager.zeroize(masterPassword)
                 return@withContext false
             }
-            val iterations = metaStore.getPasswordIterations()
-            val kek = CryptoManager.deriveKeyFromPassword(masterPassword, salt, iterations)
+            val kdfAlgorithm = metaStore.getKdfAlgorithm()
+            val kek = deriveKekFromMeta(masterPassword, salt, kdfAlgorithm)
             try {
                 val payload = CryptoManager.EncryptedPayload.decodeFromString(wrapped)
                 val dek = CryptoManager.decryptAesGcm(payload, kek)
@@ -83,6 +91,9 @@ class VaultManager(private val appContext: Context) {
                     // DBアクセス確認
                     VaultDatabase.getInstance(appContext, dek).credentialDao().getAll()
                     metaStore.resetFailedUnlockAttempts()
+                    if (kdfAlgorithm != CryptoManager.KdfAlgorithm.ARGON2ID) {
+                        migrateWrappedDekToArgon2id(masterPassword, dek)
+                    }
                     true
                 } finally {
                     CryptoManager.zeroize(dek)
@@ -95,6 +106,51 @@ class VaultManager(private val appContext: Context) {
                 CryptoManager.zeroize(masterPassword)
             }
         }
+
+    private fun deriveKekFromMeta(
+        masterPassword: CharArray,
+        salt: ByteArray,
+        kdfAlgorithm: CryptoManager.KdfAlgorithm = metaStore.getKdfAlgorithm()
+    ): ByteArray = when (kdfAlgorithm) {
+        CryptoManager.KdfAlgorithm.ARGON2ID -> {
+            val params = metaStore.getArgon2Params()
+            CryptoManager.deriveKeyWithArgon2id(
+                password = masterPassword,
+                salt = salt,
+                memoryKiB = params.memoryKiB,
+                iterations = params.iterations,
+                parallelism = params.parallelism
+            )
+        }
+        CryptoManager.KdfAlgorithm.PBKDF2_HMAC_SHA256 -> {
+            val iterations = metaStore.getPasswordIterations()
+            CryptoManager.deriveKeyFromPassword(masterPassword, salt, iterations)
+        }
+    }
+
+    private fun migrateWrappedDekToArgon2id(masterPassword: CharArray, dek: ByteArray) {
+        runCatching {
+            val newSalt = CryptoManager.generateSalt()
+            val argon2Params = CryptoManager.Argon2Params()
+            val newKek = CryptoManager.deriveKeyWithArgon2id(
+                password = masterPassword,
+                salt = newSalt,
+                memoryKiB = argon2Params.memoryKiB,
+                iterations = argon2Params.iterations,
+                parallelism = argon2Params.parallelism
+            )
+            try {
+                val newWrapped = CryptoManager.encryptAesGcm(dek, newKek).encodeToString()
+                metaStore.saveArgon2PasswordWrappedDek(
+                    salt = newSalt,
+                    params = argon2Params,
+                    wrappedDek = newWrapped
+                )
+            } finally {
+                CryptoManager.zeroize(newKek)
+            }
+        }
+    }
 
     /**
      * 生体認証で認証済みの Encrypt Cipher を使って現在の DEK をラップ保存する。
@@ -140,27 +196,34 @@ class VaultManager(private val appContext: Context) {
     }
 
     /**
-     * マスターパスワード変更（DEK はそのまま維持し、新しい KEK で DEK を再ラップする）。
+     * マスターパスワード変更（DEK はそのまま維持し、新しい Argon2id KEK で DEK を再ラップする）。
      */
     suspend fun changeMasterPassword(
         currentPassword: CharArray,
         newPassword: CharArray
     ): Boolean = withContext(Dispatchers.Default) {
-        val salt = metaStore.getPasswordSalt() ?: return@withContext false
-        val wrapped = metaStore.getPasswordWrappedDek() ?: return@withContext false
-        val iterations = metaStore.getPasswordIterations()
-        val oldKek = CryptoManager.deriveKeyFromPassword(currentPassword, salt, iterations)
+        var oldKek: ByteArray? = null
         var dek: ByteArray? = null
         var newKek: ByteArray? = null
         try {
+            val salt = metaStore.getPasswordSalt() ?: return@withContext false
+            val wrapped = metaStore.getPasswordWrappedDek() ?: return@withContext false
+            oldKek = deriveKekFromMeta(currentPassword, salt)
             val payload = CryptoManager.EncryptedPayload.decodeFromString(wrapped)
             dek = CryptoManager.decryptAesGcm(payload, oldKek)
             val newSalt = CryptoManager.generateSalt()
-            newKek = CryptoManager.deriveKeyFromPassword(newPassword, newSalt)
-            val newWrapped = CryptoManager.encryptAesGcm(dek, newKek).encodeToString()
-            metaStore.savePasswordWrappedDek(
+            val argon2Params = CryptoManager.Argon2Params()
+            newKek = CryptoManager.deriveKeyWithArgon2id(
+                password = newPassword,
                 salt = newSalt,
-                iterations = CryptoManager.DEFAULT_PBKDF2_ITERATIONS,
+                memoryKiB = argon2Params.memoryKiB,
+                iterations = argon2Params.iterations,
+                parallelism = argon2Params.parallelism
+            )
+            val newWrapped = CryptoManager.encryptAesGcm(dek, newKek).encodeToString()
+            metaStore.saveArgon2PasswordWrappedDek(
+                salt = newSalt,
+                params = argon2Params,
                 wrappedDek = newWrapped
             )
             true

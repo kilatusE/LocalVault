@@ -1,5 +1,8 @@
 package com.localvault.app.security
 
+import org.bouncycastle.crypto.generators.Argon2BytesGenerator
+import org.bouncycastle.crypto.params.Argon2Parameters
+import java.nio.CharBuffer
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -12,16 +15,34 @@ import javax.crypto.spec.SecretKeySpec
 
 /**
  * LocalVault の中核となる暗号化ユーティリティ。
- * - 鍵導出: PBKDF2WithHmacSHA256 (デフォルト 600,000 回反復 / OWASP推奨)
+ * - 鍵導出: Argon2id (デフォルト 19 MiB / 2回 / 並列1 / OWASP推奨) ＋ PBKDF2WithHmacSHA256 後方互換
  * - 暗号化: AES-256-GCM (96-bit ランダム IV + 128-bit 認証タグ)
  * - メモリ保護: 使用済み鍵バッファの明示的なゼロクリア
  */
 object CryptoManager {
     const val DEFAULT_PBKDF2_ITERATIONS = 600_000
+    const val DEFAULT_ARGON2_MEMORY_KIB = 19_456 // 19 MiB (OWASP 推奨)
+    const val DEFAULT_ARGON2_ITERATIONS = 2
+    const val DEFAULT_ARGON2_PARALLELISM = 1
     const val KEY_SIZE_BYTES = 32 // 256-bit
     const val SALT_SIZE_BYTES = 32 // 256-bit
     const val GCM_IV_SIZE_BYTES = 12 // 96-bit
     private const val GCM_TAG_LENGTH_BITS = 128
+
+    enum class KdfAlgorithm(val id: String) {
+        PBKDF2_HMAC_SHA256("PBKDF2WithHmacSHA256"),
+        ARGON2ID("Argon2id");
+
+        companion object {
+            fun fromId(id: String?): KdfAlgorithm? = entries.firstOrNull { it.id == id }
+        }
+    }
+
+    data class Argon2Params(
+        val memoryKiB: Int = DEFAULT_ARGON2_MEMORY_KIB,
+        val iterations: Int = DEFAULT_ARGON2_ITERATIONS,
+        val parallelism: Int = DEFAULT_ARGON2_PARALLELISM
+    )
 
     private val secureRandom = SecureRandom()
 
@@ -68,6 +89,55 @@ object CryptoManager {
             factory.generateSecret(spec).encoded
         } finally {
             spec.clearPassword()
+        }
+    }
+
+    /**
+     * Argon2id (RFC 9106 / Version 1.3) でパスワードから鍵を導出する。
+     * 呼び出し元の CharArray 自体は呼び出し側でゼロクリアする責務を維持する。
+     */
+    fun deriveKeyWithArgon2id(
+        password: CharArray,
+        salt: ByteArray,
+        memoryKiB: Int = DEFAULT_ARGON2_MEMORY_KIB,
+        iterations: Int = DEFAULT_ARGON2_ITERATIONS,
+        parallelism: Int = DEFAULT_ARGON2_PARALLELISM,
+        outputLengthBytes: Int = KEY_SIZE_BYTES,
+        secret: ByteArray? = null,
+        associatedData: ByteArray? = null
+    ): ByteArray {
+        require(salt.size >= 8) { "Argon2id salt must be at least 8 bytes" }
+        require(parallelism in 1..16) { "Argon2id parallelism must be in 1..16" }
+        require(memoryKiB >= 8 * parallelism) { "Argon2id memoryKiB must be at least 8 * parallelism" }
+        require(iterations >= 1) { "Argon2id iterations must be at least 1" }
+        require(outputLengthBytes in 4..1024) { "Argon2id outputLengthBytes must be in 4..1024" }
+
+        val byteBuffer = StandardCharsets.UTF_8.encode(CharBuffer.wrap(password))
+        val passwordBytes = ByteArray(byteBuffer.remaining())
+        byteBuffer.get(passwordBytes)
+        return try {
+            val builder = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
+                .withVersion(Argon2Parameters.ARGON2_VERSION_13)
+                .withSalt(salt)
+                .withMemoryAsKB(memoryKiB)
+                .withIterations(iterations)
+                .withParallelism(parallelism)
+            if (secret != null) {
+                builder.withSecret(secret)
+            }
+            if (associatedData != null) {
+                builder.withAdditional(associatedData)
+            }
+            val generator = Argon2BytesGenerator()
+            generator.init(builder.build())
+            val output = ByteArray(outputLengthBytes)
+            generator.generateBytes(passwordBytes, output)
+            output
+        } finally {
+            zeroize(passwordBytes)
+            if (byteBuffer.hasArray()) {
+                zeroize(byteBuffer.array())
+            }
         }
     }
 
